@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>walkin.fyi — Live Walk-in Interview Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="preconnect" href="https://unpkg.com" />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+:root {
+  --amber:#f5a623; --bg:#0d0d0d; --surface:rgba(14,14,14,0.92);
+  --border:rgba(255,255,255,0.1); --text:#f0f0f0; --muted:#888;
+  --mono:'Space Mono',monospace; --sans:'DM Sans',sans-serif;
+  --radius:10px; --blur:backdrop-filter:blur(16px);
+}
+html,body { height:100%; overflow:hidden; font-family:var(--sans); }
+
+/* ── FULL SCREEN MAP ── */
+#map { position:fixed; inset:0; z-index:0; }
+
+/* ── FLOATING UI LAYER ── */
+#ui { position:fixed; inset:0; z-index:10; pointer-events:none; }
+#ui > * { pointer-events:all; }
+
+/* ══ TOP BAR ══ */
+#topbar {
+  position:absolute; top:16px; left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:10px;
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:40px; padding:8px 14px 8px 16px;
+  backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
+  box-shadow:0 4px 32px rgba(0,0,0,0.5);
+  white-space:nowrap; max-width:calc(100vw - 32px);
+  overflow-x:auto; scrollbar-width:none;
+}
+#topbar::-webkit-scrollbar { display:none; }
+
+#logo {
+  font-family:var(--mono); font-size:13px; font-weight:700;
+  color:var(--amber); letter-spacing:-0.5px; flex-shrink:0;
+  margin-right:4px;
+}
+#logo span { color:var(--muted); font-weight:400; }
+
+.divider { width:1px; height:18px; background:var(--border); flex-shrink:0; }
+
+.city-pill {
+  font-family:var(--mono); font-size:10px; padding:5px 12px;
+  border:1px solid transparent; border-radius:20px; cursor:pointer;
+  white-space:nowrap; color:var(--muted); background:transparent;
+  transition:all 0.15s; flex-shrink:0;
+}
+.city-pill:hover { color:var(--text); border-color:var(--border); }
+.city-pill.active { color:var(--amber); border-color:var(--amber); background:rgba(245,166,35,0.1); }
+
+#post-btn {
+  font-family:var(--mono); font-size:10px; font-weight:700;
+  background:var(--amber); color:#000; border:none; border-radius:20px;
+  padding:7px 14px; cursor:pointer; flex-shrink:0; transition:background 0.15s;
+}
+#post-btn:hover { background:#ffc04d; }
+
+/* ══ SEARCH BAR ══ */
+#searchbar {
+  position:absolute; top:74px; left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:8px;
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:30px; padding:6px 6px 6px 16px;
+  backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
+  box-shadow:0 4px 24px rgba(0,0,0,0.4);
+  width:420px; max-width:calc(100vw - 32px);
+}
+#search-input {
+  flex:1; background:none; border:none; outline:none;
+  font-family:var(--sans); font-size:13px; color:var(--text);
+  min-width:0;
+}
+#search-input::placeholder { color:var(--muted); }
+#search-btn {
+  font-family:var(--mono); font-size:10px; font-weight:700;
+  background:rgba(245,166,35,0.15); color:var(--amber);
+  border:1px solid rgba(245,166,35,0.3); border-radius:20px;
+  padding:5px 12px; cursor:pointer; flex-shrink:0; transition:all 0.15s;
+}
+#search-btn:hover { background:rgba(245,166,35,0.25); }
+
+/* ══ CAT FILTER ROW ══ */
+#catbar {
+  position:absolute; top:128px; left:50%; transform:translateX(-50%);
+  display:flex; gap:6px; align-items:center;
+  max-width:calc(100vw - 32px); overflow-x:auto; scrollbar-width:none;
+}
+#catbar::-webkit-scrollbar { display:none; }
+.cat-chip {
+  display:flex; align-items:center; gap:5px;
+  font-family:var(--mono); font-size:10px;
+  background:var(--surface); border:1px solid var(--border);
+  color:var(--muted); border-radius:20px; padding:5px 11px;
+  cursor:pointer; white-space:nowrap; flex-shrink:0;
+  backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+  transition:all 0.15s; box-shadow:0 2px 12px rgba(0,0,0,0.3);
+}
+.cat-chip:hover { color:var(--text); border-color:rgba(255,255,255,0.2); }
+.cat-chip.active { color:#000; border-color:transparent; }
+.cat-dot { width:6px; height:6px; border-radius:50%; flex-shrink:0; }
+
+/* ══ STATS BAR (bottom left) ══ */
+#statsbar {
+  position:absolute; bottom:24px; left:16px;
+  display:flex; gap:8px; align-items:center;
+}
+.stat-chip {
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:10px; padding:7px 13px;
+  backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+  box-shadow:0 2px 16px rgba(0,0,0,0.4);
+}
+.stat-label { font-family:var(--mono); font-size:9px; color:var(--muted); }
+.stat-val { font-family:var(--mono); font-size:15px; font-weight:700; color:var(--amber); }
+
+/* ══ BOTTOM CARD STRIP ══ */
+#card-strip {
+  position:absolute; bottom:24px; left:50%; transform:translateX(-50%);
+  display:flex; gap:10px; align-items:stretch;
+  max-width:calc(100vw - 180px); overflow-x:auto; scrollbar-width:none;
+  padding:2px 2px;
+}
+#card-strip::-webkit-scrollbar { display:none; }
+.walk-card {
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:12px; padding:12px 14px; min-width:220px; max-width:240px;
+  cursor:pointer; flex-shrink:0;
+  backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
+  box-shadow:0 4px 24px rgba(0,0,0,0.45);
+  transition:border-color 0.15s, transform 0.15s;
+  border-left:3px solid transparent;
+}
+.walk-card:hover { transform:translateY(-2px); }
+.walk-card.selected { border-left-color:var(--amber); }
+.wc-role { font-size:12px; font-weight:600; color:var(--text); margin-bottom:2px; line-height:1.3; }
+.wc-company { font-family:var(--mono); font-size:10px; color:var(--amber); margin-bottom:7px; }
+.wc-meta { display:flex; flex-wrap:wrap; gap:5px; }
+.wc-tag { font-size:9px; font-family:var(--mono); color:var(--muted); }
+.wc-badge {
+  font-size:8px; font-family:var(--mono); font-weight:700;
+  padding:2px 6px; border-radius:3px; margin-left:auto;
+}
+.badge-today { background:rgba(62,207,142,0.15); color:#3ecf8e; border:1px solid rgba(62,207,142,0.3); }
+.badge-tmrw  { background:rgba(59,130,246,0.15);  color:#3b82f6; border:1px solid rgba(59,130,246,0.3); }
+
+/* ══ BOTTOM RIGHT — layer toggle ══ */
+#map-controls {
+  position:absolute; bottom:24px; right:16px;
+  display:flex; flex-direction:column; gap:8px; align-items:flex-end;
+}
+.ctrl-btn {
+  font-family:var(--mono); font-size:10px; font-weight:700;
+  background:var(--surface); border:1px solid var(--border);
+  color:var(--muted); border-radius:8px; padding:7px 12px;
+  cursor:pointer; backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+  box-shadow:0 2px 12px rgba(0,0,0,0.4); transition:all 0.15s;
+  white-space:nowrap;
+}
+.ctrl-btn:hover { color:var(--text); border-color:rgba(255,255,255,0.2); }
+.ctrl-btn.on { color:var(--amber); border-color:rgba(245,166,35,0.4); background:rgba(245,166,35,0.08); }
+
+/* ══ POPUP STYLE ══ */
+.leaflet-popup-content-wrapper {
+  background:rgba(14,14,14,0.97) !important;
+  border:1px solid rgba(255,255,255,0.12) !important;
+  border-radius:12px !important;
+  box-shadow:0 8px 40px rgba(0,0,0,0.7) !important;
+  color:var(--text) !important;
+  font-family:var(--sans) !important;
+  min-width:270px;
+  backdrop-filter:blur(20px);
+}
+.leaflet-popup-tip { background:rgba(14,14,14,0.97) !important; }
+.leaflet-popup-content { margin:0 !important; }
+.popup-inner { padding:16px; }
+.popup-cat { display:inline-flex; align-items:center; gap:5px; font-size:10px; font-family:var(--mono); padding:3px 9px; border-radius:4px; margin-bottom:9px; }
+.popup-role { font-size:14px; font-weight:600; color:#fff; margin-bottom:2px; }
+.popup-co { font-family:var(--mono); font-size:11px; color:var(--amber); margin-bottom:10px; }
+.popup-row { display:flex; align-items:flex-start; gap:8px; font-size:11px; color:var(--muted); margin-bottom:5px; line-height:1.4; }
+.popup-hr { height:1px; background:rgba(255,255,255,0.07); margin:10px 0; }
+.popup-actions { display:flex; gap:8px; }
+.popup-btn {
+  flex:1; text-align:center; padding:8px; border-radius:8px;
+  font-family:var(--mono); font-size:10px; font-weight:700;
+  cursor:pointer; text-decoration:none; display:block;
+  border:1px solid rgba(255,255,255,0.1); color:var(--muted); background:rgba(255,255,255,0.05);
+  transition:all 0.15s;
+}
+.popup-btn:hover { color:var(--text); border-color:rgba(255,255,255,0.2); }
+.popup-btn.primary { background:var(--amber); color:#000; border-color:var(--amber); }
+.popup-btn.primary:hover { background:#ffc04d; }
+
+/* ══ MODAL ══ */
+#overlay {
+  display:none; position:fixed; inset:0;
+  background:rgba(0,0,0,0.7); z-index:100;
+  backdrop-filter:blur(6px); align-items:center; justify-content:center;
+}
+#overlay.open { display:flex; }
+#modal {
+  background:#111; border:1px solid rgba(255,255,255,0.1); border-radius:16px;
+  width:480px; max-width:95vw; max-height:88vh; overflow-y:auto;
+  scrollbar-width:thin; animation:up 0.2s ease;
+}
+@keyframes up { from{opacity:0;transform:translateY(14px)} to{opacity:1;transform:none} }
+#modal-head {
+  padding:18px 20px 14px; border-bottom:1px solid rgba(255,255,255,0.07);
+  display:flex; justify-content:space-between; align-items:center; position:sticky; top:0; background:#111; z-index:1;
+}
+#modal-title { font-family:var(--mono); font-size:12px; font-weight:700; color:var(--amber); }
+#modal-x { background:none; border:none; color:var(--muted); font-size:22px; cursor:pointer; line-height:1; padding:2px 6px; border-radius:4px; }
+#modal-x:hover { color:var(--text); background:rgba(255,255,255,0.05); }
+#modal-body { padding:18px 20px 20px; }
+
+.hint-box {
+  font-family:var(--mono); font-size:10px; color:var(--amber);
+  background:rgba(245,166,35,0.07); border:1px solid rgba(245,166,35,0.2);
+  border-radius:8px; padding:9px 12px; margin-bottom:16px; line-height:1.6;
+}
+#coord-ok { color:#3ecf8e; font-size:10px; font-family:var(--mono); margin-top:3px; display:none; }
+
+.row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px; }
+.row1 { display:grid; grid-template-columns:1fr; gap:12px; margin-bottom:12px; }
+.row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; margin-bottom:12px; }
+.field label { display:block; font-family:var(--mono); font-size:9px; color:var(--muted); margin-bottom:5px; letter-spacing:0.5px; text-transform:uppercase; }
+.field input, .field select, .field textarea {
+  width:100%; font-family:var(--sans); font-size:12px;
+  background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1);
+  color:var(--text); border-radius:8px; padding:8px 10px; outline:none; transition:border-color 0.15s;
+}
+.field textarea { resize:vertical; min-height:64px; }
+.field input:focus, .field select:focus, .field textarea:focus { border-color:var(--amber); }
+.field select option { background:#111; }
+
+#submit-btn {
+  width:100%; font-family:var(--mono); font-size:11px; font-weight:700;
+  background:var(--amber); color:#000; border:none; border-radius:8px;
+  padding:13px; cursor:pointer; margin-top:6px; transition:background 0.15s; letter-spacing:0.3px;
+}
+#submit-btn:hover { background:#ffc04d; }
+#submit-btn:disabled { opacity:0.45; cursor:not-allowed; }
+.form-note { font-size:10px; color:var(--muted); font-family:var(--mono); text-align:center; margin-top:9px; line-height:1.6; }
+
+/* ══ PICK MODE BANNER ══ */
+#pick-banner {
+  display:none; position:fixed; top:68px; left:50%; transform:translateX(-50%);
+  background:var(--amber); color:#000; font-family:var(--mono); font-size:11px; font-weight:700;
+  padding:9px 20px; border-radius:30px; z-index:200;
+  box-shadow:0 4px 20px rgba(245,166,35,0.4); white-space:nowrap;
+  animation:pulse 1.5s ease-in-out infinite;
+}
+#pick-banner.show { display:block; }
+@keyframes pulse { 0%,100%{box-shadow:0 4px 20px rgba(245,166,35,0.4)} 50%{box-shadow:0 4px 32px rgba(245,166,35,0.7)} }
+#map.picking { cursor:crosshair !important; }
+
+/* ══ TOAST ══ */
+#toast {
+  position:fixed; bottom:90px; left:50%; transform:translateX(-50%) translateY(60px);
+  background:#3ecf8e; color:#000; font-family:var(--mono); font-size:11px; font-weight:700;
+  padding:10px 20px; border-radius:30px; z-index:999; transition:transform 0.3s cubic-bezier(.34,1.56,.64,1); white-space:nowrap;
+}
+#toast.show { transform:translateX(-50%) translateY(0); }
+
+/* ══ LEAFLET OVERRIDES ══ */
+.leaflet-control-zoom { border:1px solid rgba(255,255,255,0.1) !important; border-radius:8px !important; overflow:hidden; }
+.leaflet-control-zoom a { background:rgba(14,14,14,0.9) !important; color:var(--text) !important; border-bottom-color:rgba(255,255,255,0.1) !important; }
+.leaflet-control-zoom a:hover { background:rgba(40,40,40,0.95) !important; }
+.leaflet-control-attribution { background:rgba(0,0,0,0.5) !important; color:var(--muted) !important; font-size:9px !important; }
+.leaflet-control-attribution a { color:var(--muted) !important; }
+
+/* mobile */
+@media(max-width:600px){
+  #card-strip { max-width:calc(100vw - 32px); left:16px; transform:none; }
+  #statsbar { display:none; }
+  #topbar { padding:6px 10px 6px 12px; gap:7px; }
+  #logo { font-size:11px; }
+  .city-pill { font-size:9px; padding:4px 9px; }
+  #post-btn { font-size:9px; padding:6px 10px; }
+  #searchbar { width:calc(100vw - 32px); }
+}
+</style>
+</head>
+<body>
+
+<!-- MAP -->
+<div id="map"></div>
+
+<!-- PICK BANNER -->
+<div id="pick-banner">📍 Tap the map to set interview location</div>
+
+<!-- UI LAYER -->
+<div id="ui">
+
+  <!-- TOP BAR: Logo + Cities + Post btn -->
+  <div id="topbar">
+    <div id="logo">walkin<span>.fyi</span></div>
+    <div class="divider"></div>
+    <button class="city-pill" data-lat="28.4595" data-lng="77.0266" data-city="Gurugram">Gurugram</button>
+    <button class="city-pill" data-lat="28.6139" data-lng="77.2090" data-city="Delhi">Delhi</button>
+    <button class="city-pill" data-lat="28.5355" data-lng="77.3910" data-city="Noida">Noida</button>
+    <button class="city-pill" data-lat="18.5204" data-lng="73.8567" data-city="Pune">Pune</button>
+    <button class="city-pill" data-lat="19.0760" data-lng="72.8777" data-city="Mumbai">Mumbai</button>
+    <button class="city-pill" data-lat="12.9716" data-lng="77.5946" data-city="Bengaluru">Bengaluru</button>
+    <button class="city-pill" data-lat="17.3850" data-lng="78.4867" data-city="Hyderabad">Hyderabad</button>
+    <div class="divider"></div>
+    <button id="post-btn" onclick="openModal()">+ POST</button>
+  </div>
+
+  <!-- SEARCH + FILTER ROW -->
+  <div id="searchbar">
+    <input id="search-input" type="text" placeholder="Search role, company, area…" oninput="filterAndRender()" />
+    <button id="search-btn" onclick="filterAndRender()">SEARCH</button>
+  </div>
+
+  <!-- CATEGORY CHIPS -->
+  <div id="catbar">
+    <div class="cat-chip active" data-cat="" style="background:rgba(255,255,255,0.07);color:#fff;border-color:rgba(255,255,255,0.2);" onclick="setCat(this,'')">All</div>
+    <div class="cat-chip" data-cat="IT/Tech"        onclick="setCat(this,'IT/Tech')"><div class="cat-dot" style="background:#3b82f6"></div>IT/Tech</div>
+    <div class="cat-chip" data-cat="Sales"          onclick="setCat(this,'Sales')"><div class="cat-dot" style="background:#f5a623"></div>Sales</div>
+    <div class="cat-chip" data-cat="BPO/Call Centre" onclick="setCat(this,'BPO/Call Centre')"><div class="cat-dot" style="background:#a78bfa"></div>BPO</div>
+    <div class="cat-chip" data-cat="Retail"         onclick="setCat(this,'Retail')"><div class="cat-dot" style="background:#fb923c"></div>Retail</div>
+    <div class="cat-chip" data-cat="Finance"        onclick="setCat(this,'Finance')"><div class="cat-dot" style="background:#3ecf8e"></div>Finance</div>
+    <div class="cat-chip" data-cat="Operations"     onclick="setCat(this,'Operations')"><div class="cat-dot" style="background:#f472b6"></div>Ops</div>
+    <div class="cat-chip" data-cat="Others"         onclick="setCat(this,'Others')"><div class="cat-dot" style="background:#888"></div>Others</div>
+  </div>
+
+  <!-- STATS — bottom left -->
+  <div id="statsbar">
+    <div class="stat-chip"><div class="stat-label">LIVE</div><div class="stat-val" id="s-total">0</div></div>
+    <div class="stat-chip"><div class="stat-label">TODAY</div><div class="stat-val" id="s-today">0</div></div>
+    <div class="stat-chip"><div class="stat-label">CITIES</div><div class="stat-val">7</div></div>
+  </div>
+
+  <!-- BOTTOM RIGHT CONTROLS -->
+  <div id="map-controls">
+    <button class="ctrl-btn on" id="btn-cluster" onclick="toggleCluster()">⬤ CLUSTER</button>
+  </div>
+
+</div>
+
+<!-- POST MODAL -->
+<div id="overlay" onclick="overlayClick(event)">
+  <div id="modal">
+    <div id="modal-head">
+      <div id="modal-title">// POST WALK-IN INTERVIEW</div>
+      <button id="modal-x" onclick="closeModal()">×</button>
+    </div>
+    <div id="modal-body">
+      <div class="hint-box">
+        📍 First click on the map to drop the pin at the interview venue, then fill below.
+        <div id="coord-ok">✓ Location pinned!</div>
+      </div>
+
+      <div class="row2">
+        <div class="field"><label>Role / Position *</label><input id="f-role" placeholder="e.g. Sales Executive" /></div>
+        <div class="field"><label>Company *</label><input id="f-company" placeholder="e.g. HDFC Life" /></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>Category *</label>
+          <select id="f-cat">
+            <option value="">Select…</option>
+            <option>IT/Tech</option><option>Sales</option><option>BPO/Call Centre</option>
+            <option>Retail</option><option>Finance</option><option>Operations</option><option>Others</option>
+          </select>
+        </div>
+        <div class="field"><label>City *</label>
+          <select id="f-city">
+            <option value="">Select…</option>
+            <option>Gurugram</option><option>Delhi</option><option>Noida</option>
+            <option>Pune</option><option>Mumbai</option><option>Bengaluru</option><option>Hyderabad</option>
+          </select>
+        </div>
+      </div>
+      <div class="row1">
+        <div class="field"><label>Venue / Address *</label><input id="f-addr" placeholder="e.g. 3rd Floor, Orchid Centre, Golf Course Road, Gurugram" /></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>Walk-in Date *</label><input type="date" id="f-date" /></div>
+        <div class="field"><label>Time Slot</label><input id="f-time" placeholder="e.g. 10am – 4pm" /></div>
+      </div>
+      <div class="row3">
+        <div class="field"><label>Min Exp (yrs)</label><input type="number" id="f-emin" placeholder="0" min="0" /></div>
+        <div class="field"><label>Max Exp (yrs)</label><input type="number" id="f-emax" placeholder="5" min="0" /></div>
+        <div class="field"><label>Openings</label><input type="number" id="f-open" placeholder="10" min="1" /></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>Salary Min (₹/mo)</label><input type="number" id="f-smin" placeholder="20000" /></div>
+        <div class="field"><label>Salary Max (₹/mo)</label><input type="number" id="f-smax" placeholder="45000" /></div>
+      </div>
+      <div class="row1">
+        <div class="field"><label>HR Contact (shown publicly)</label><input id="f-contact" placeholder="e.g. Priya — 9876543210" /></div>
+      </div>
+      <div class="row1">
+        <div class="field"><label>Notes</label><textarea id="f-notes" placeholder="Bring resume + ID. No prior registration needed."></textarea></div>
+      </div>
+      <button id="submit-btn" onclick="submitForm()">📌 PIN THIS WALK-IN</button>
+      <div class="form-note">Anonymous · Free · No login required</div>
+    </div>
+  </div>
+</div>
+
+<div id="toast">✓ Walk-in pinned and live!</div>
+
+<script>
+// ── CONFIG ──
+const SUPABASE_URL = 'https://YOUR_PROJECT.supabase.co';
+const SUPABASE_KEY = 'YOUR_ANON_KEY';
+
+const CAT_COLORS = {
+  'IT/Tech':'#3b82f6','Sales':'#f5a623','BPO/Call Centre':'#a78bfa',
+  'Retail':'#fb923c','Finance':'#3ecf8e','Operations':'#f472b6','Others':'#888'
+};
+const cc = c => CAT_COLORS[c] || '#888';
+
+// ── SUPABASE ──
+let sb = null;
+if (!SUPABASE_URL.includes('YOUR_PROJECT')) {
+  sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+}
+
+// ── MAP ──
+const map = L.map('map', { center:[21.5,79], zoom:5, zoomControl:false });
+L.control.zoom({ position:'bottomright' }).addTo(map);
+
+// Dark tiles from multiple fallback sources
+const tileUrl = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+L.tileLayer(tileUrl, {
+  attribution:'© OpenStreetMap © CARTO',
+  subdomains:'abcd', maxZoom:19
+}).addTo(map);
+
+// ── STATE ──
+let all = [], filtered = [], markers = {}, selId = null, activeCat = '', pickLat = null, pickLng = null, pickMode = false;
+let useCluster = true;
+let markerLayer = L.layerGroup().addTo(map);
+
+// ── DEMO DATA ──
+function demoData() {
+  const t = new Date().toISOString().split('T')[0];
+  const tm = new Date(Date.now()+864e5).toISOString().split('T')[0];
+  return [
+    {id:1,lat:28.4595,lng:77.0266,city:'Gurugram',role:'Sales Executive',company:'HDFC Life',category:'Sales',date:t,time:'10am–4pm',address:'DLF Cyber City, Phase 2, Gurugram',exp_min:0,exp_max:3,salary_min:20000,salary_max:35000,contact:'Priya — 9876500001',notes:'Bring 2 copies of resume + ID.'},
+    {id:2,lat:28.495,lng:77.08,city:'Gurugram',role:'React Developer',company:'TechBridge Solutions',category:'IT/Tech',date:t,time:'11am–5pm',address:'Unitech Cyber Park, Sec 39, Gurugram',exp_min:1,exp_max:4,salary_min:50000,salary_max:90000,contact:'HR — 9876500002',notes:'Written test in round 1.'},
+    {id:3,lat:28.614,lng:77.209,city:'Delhi',role:'BPO Executive',company:'Concentrix',category:'BPO/Call Centre',date:tm,time:'9am–3pm',address:'Connaught Place, New Delhi',exp_min:0,exp_max:2,salary_min:15000,salary_max:25000,contact:'Raj — 9876500003',notes:'Freshers welcome.'},
+    {id:4,lat:28.536,lng:77.391,city:'Noida',role:'Business Analyst',company:'Wipro',category:'IT/Tech',date:tm,time:'10am–2pm',address:'Sector 62, Noida',exp_min:2,exp_max:6,salary_min:60000,salary_max:120000,contact:'Neha — 9876500004',notes:'BFSI domain preferred.'},
+    {id:5,lat:19.076,lng:72.878,city:'Mumbai',role:'Relationship Manager',company:'Bajaj Finserv',category:'Finance',date:t,time:'10am–5pm',address:'BKC, Bandra East, Mumbai',exp_min:1,exp_max:5,salary_min:35000,salary_max:60000,contact:'Anita — 9876500005',notes:'Direct walk-in, no pre-registration.'},
+    {id:6,lat:12.972,lng:77.595,city:'Bengaluru',role:'Customer Support',company:'Amazon',category:'BPO/Call Centre',date:t,time:'9am–6pm',address:'Embassy Tech Village, ORR, Bengaluru',exp_min:0,exp_max:2,salary_min:22000,salary_max:30000,contact:'HR Desk — 9876500006',notes:'Night shift slots available.'},
+    {id:7,lat:17.385,lng:78.487,city:'Hyderabad',role:'Retail Store Manager',company:'Reliance Trends',category:'Retail',date:tm,time:'10am–4pm',address:'Jubilee Hills, Hyderabad',exp_min:3,exp_max:8,salary_min:40000,salary_max:65000,contact:'Divya — 9876500007',notes:'Fashion retail experience preferred.'},
+    {id:8,lat:18.520,lng:73.857,city:'Pune',role:'Operations Associate',company:'Maersk',category:'Operations',date:t,time:'11am–3pm',address:'Hinjawadi IT Park Ph1, Pune',exp_min:0,exp_max:2,salary_min:18000,salary_max:28000,contact:'Sonal — 9876500008',notes:'Logistics background preferred.'},
+  ];
+}
+
+// ── LOAD ──
+async function loadData() {
+  if (!sb) { all = demoData(); render(); return; }
+  const today = new Date().toISOString().split('T')[0];
+  const { data, error } = await sb.from('walkins').select('*')
+    .gte('date', today).eq('active', true).eq('flagged', false)
+    .order('date').limit(500);
+  all = error ? demoData() : (data || []);
+  render();
+}
+
+// ── RENDER ──
+function render() {
+  const q = document.getElementById('search-input').value.toLowerCase();
+  const cityFilter = document.querySelector('.city-pill.active')?.dataset?.city || '';
+
+  filtered = all.filter(w => {
+    if (cityFilter && w.city !== cityFilter) return false;
+    if (activeCat && w.category !== activeCat) return false;
+    if (q && !`${w.role} ${w.company} ${w.address} ${w.city}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  // Stats
+  const today = new Date().toISOString().split('T')[0];
+  document.getElementById('s-total').textContent = filtered.length;
+  document.getElementById('s-today').textContent = filtered.filter(w=>w.date===today).length;
+
+  // Clear map layer
+  markerLayer.clearLayers();
+  markers = {};
+
+  // Add markers
+  filtered.forEach(w => {
+    const m = L.marker([w.lat, w.lng], { icon: makeIcon(w.category) })
+      .bindPopup(popupHtml(w), { maxWidth:300, className:'' });
+    m.on('click', () => selectCard(w.id));
+    markerLayer.addLayer(m);
+    markers[w.id] = m;
+  });
+}
+
+function selectCard(id) {
+  selId = id;
+  const w = all.find(x => x.id === id);
+  if (w && markers[id]) {
+    map.setView([w.lat, w.lng], 14, {animate:true});
+    markers[id].openPopup();
+  }
+}
+
+// ── ICONS ──
+function makeIcon(cat) {
+  const col = cc(cat);
+  const svg = `<svg width="24" height="32" viewBox="0 0 24 32" xmlns="http://www.w3.org/2000/svg">
+    <path d="M12 0C5.37 0 0 5.37 0 12c0 8.5 12 20 12 20s12-11.5 12-20C24 5.37 18.63 0 12 0z" fill="${col}" fill-opacity="0.9" stroke="rgba(0,0,0,0.35)" stroke-width="1.2"/>
+    <circle cx="12" cy="12" r="4.5" fill="rgba(0,0,0,0.3)"/>
+  </svg>`;
+  return L.divIcon({ html:svg, className:'', iconSize:[24,32], iconAnchor:[12,32], popupAnchor:[0,-34] });
+}
+
+// ── POPUP ──
+function popupHtml(w) {
+  const col = cc(w.category);
+  const sal = w.salary_min&&w.salary_max ? `₹${Math.round(w.salary_min/1000)}k – ₹${Math.round(w.salary_max/1000)}k /mo` : '';
+  const exp = (w.exp_min!=null&&w.exp_max!=null) ? `${w.exp_min}–${w.exp_max} yrs exp` : '';
+  return `<div class="popup-inner">
+    <div class="popup-cat" style="background:${col}18;color:${col};border:1px solid ${col}30;">
+      <span style="width:6px;height:6px;border-radius:50%;background:${col};display:inline-block"></span> ${esc(w.category)}
+    </div>
+    <div class="popup-role">${esc(w.role)}</div>
+    <div class="popup-co">${esc(w.company)}</div>
+    <div class="popup-row">📅 ${fmtDate(w.date)}${w.time?' · '+esc(w.time):''}</div>
+    <div class="popup-row">📍 ${esc(w.address)}</div>
+    ${sal?`<div class="popup-row">💰 ${sal}</div>`:''}
+    ${exp?`<div class="popup-row">💼 ${exp}</div>`:''}
+    ${w.contact?`<div class="popup-row">📞 ${esc(w.contact)}</div>`:''}
+    ${w.notes?`<div class="popup-hr"></div><div class="popup-row" style="font-size:10px;line-height:1.5">${esc(w.notes)}</div>`:''}
+    <div class="popup-hr"></div>
+    <div class="popup-actions">
+      <a class="popup-btn" href="#" onclick="shareW(${w.id});return false">Share</a>
+      <a class="popup-btn primary" href="https://maps.google.com/?q=${w.lat},${w.lng}" target="_blank">Directions</a>
+    </div>
+  </div>`;
+}
+
+// ── FILTERS ──
+function filterAndRender() { render(); }
+function setCat(el, cat) {
+  activeCat = cat;
+  document.querySelectorAll('.cat-chip').forEach(c => {
+    c.classList.remove('active');
+    c.style.background=''; c.style.color=''; c.style.borderColor='';
+  });
+  el.classList.add('active');
+  if (cat) {
+    const col = cc(cat);
+    el.style.background = col; el.style.color='#000'; el.style.borderColor=col;
+  } else {
+    el.style.background = 'rgba(255,255,255,0.07)';
+    el.style.color = '#fff'; el.style.borderColor = 'rgba(255,255,255,0.2)';
+  }
+  render();
+}
+
+document.querySelectorAll('.city-pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.city-pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    map.setView([+btn.dataset.lat, +btn.dataset.lng], 12, {animate:true});
+    render();
+  });
+});
+
+function toggleCluster() {
+  useCluster = !useCluster;
+  const btn = document.getElementById('btn-cluster');
+  btn.classList.toggle('on', useCluster);
+  render();
+}
+
+// ── MODAL ──
+function openModal() {
+  document.getElementById('overlay').classList.add('open');
+  document.getElementById('f-date').value = new Date().toISOString().split('T')[0];
+  startPick();
+}
+function closeModal() {
+  document.getElementById('overlay').classList.remove('open');
+  stopPick();
+}
+function overlayClick(e) { if(e.target===document.getElementById('overlay')) closeModal(); }
+
+let pickHandler = null;
+function startPick() {
+  pickMode = true;
+  document.getElementById('map').classList.add('picking');
+  document.getElementById('pick-banner').classList.add('show');
+  pickHandler = e => {
+    pickLat = e.latlng.lat.toFixed(6);
+    pickLng = e.latlng.lng.toFixed(6);
+    document.getElementById('coord-ok').style.display = 'block';
+    document.getElementById('pick-banner').classList.remove('show');
+    L.marker([+pickLat,+pickLng],{icon:makeIcon('Others'),opacity:0.7}).addTo(map);
+  };
+  map.once('click', pickHandler);
+}
+function stopPick() {
+  pickMode = false;
+  document.getElementById('map').classList.remove('picking');
+  document.getElementById('pick-banner').classList.remove('show');
+  if (pickHandler) map.off('click', pickHandler);
+}
+
+// ── SUBMIT ──
+async function submitForm() {
+  const role=v('f-role'), company=v('f-company'), cat=v('f-cat'), city=v('f-city'), addr=v('f-addr'), date=v('f-date');
+  if (!role||!company||!cat||!city||!addr||!date) { alert('Fill all required fields (*)'); return; }
+  if (!pickLat||!pickLng) { alert('Click the map first to pin the location.'); return; }
+
+  const payload = {
+    lat:+pickLat, lng:+pickLng, city, role, company, category:cat,
+    address:addr, date, time:v('f-time'),
+    exp_min:+v('f-emin')||0, exp_max:+v('f-emax')||null,
+    salary_min:+v('f-smin')||null, salary_max:+v('f-smax')||null,
+    openings:+v('f-open')||null, contact:v('f-contact'), notes:v('f-notes')
+  };
+
+  const btn = document.getElementById('submit-btn');
+  btn.disabled=true; btn.textContent='Pinning…';
+
+  if (!sb) {
+    all.unshift({id:Date.now(), ...payload, created_at:new Date().toISOString(), active:true, flagged:false});
+    render(); closeModal(); toast('✓ Pinned! (demo mode)');
+    btn.disabled=false; btn.textContent='📌 PIN THIS WALK-IN'; resetForm(); return;
+  }
+
+  const {error} = await sb.from('walkins').insert([payload]);
+  btn.disabled=false; btn.textContent='📌 PIN THIS WALK-IN';
+  if (error) { alert('Error: '+error.message); return; }
+  closeModal(); toast('✓ Walk-in is now live on the map!'); resetForm(); loadData();
+}
+
+function resetForm() {
+  ['f-role','f-company','f-addr','f-time','f-contact','f-notes','f-emin','f-emax','f-smin','f-smax','f-open'].forEach(id=>{document.getElementById(id).value='';});
+  document.getElementById('f-cat').value=''; document.getElementById('f-city').value='';
+  document.getElementById('coord-ok').style.display='none';
+  pickLat=null; pickLng=null;
+}
+
+// ── UTILS ──
+const v = id => document.getElementById(id)?.value?.trim() || '';
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function fmtDate(d){
+  if(!d)return'';
+  const t=new Date().toISOString().split('T')[0];
+  const tm=new Date(Date.now()+864e5).toISOString().split('T')[0];
+  if(d===t)return'Today'; if(d===tm)return'Tomorrow';
+  return new Date(d+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'});
+}
+function toast(msg){
+  const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'),3200);
+}
+function shareW(id){
+  const w=all.find(x=>x.id===id); if(!w)return;
+  const txt=`Walk-in Interview\n${w.role} @ ${w.company}\n📅 ${fmtDate(w.date)} ${w.time||''}\n📍 ${w.address}, ${w.city}\n📞 ${w.contact||''}\n\nwalkin.fyi`;
+  if(navigator.share){navigator.share({title:`Walk-in: ${w.role}`,text:txt});}
+  else{navigator.clipboard.writeText(txt).then(()=>toast('📋 Copied to clipboard!'));}
+}
+
+// ── BOOT ──
+loadData();
+</script>
+</body>
+</html>
